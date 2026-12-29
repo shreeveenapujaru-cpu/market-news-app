@@ -1,0 +1,38 @@
+name: Market News for Trading
+on:
+  schedule:            # UTC; India = UTC + 5:30
+    - cron: "11,26,41,56 2-18 * * 1-5"   # Monday to Friday, about 7:41 to 00:26 India time, every 15 minutes
+    - cron: "11 3-17/2 * * 0,6"          # weekend, every 2 hours
+  workflow_dispatch:   # the "Run workflow" button: choose symbols and get a message at once
+    inputs:
+      symbols:
+        description: "Symbols, with commas: RELIANCE, BTCUSD, EURUSD, TSLA (empty = keep the old ones)"
+        required: false
+        default: ""
+      auto:
+        description: "Started by the hourly timer: send only what is new"
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: news
+  cancel-in-progress: false
+jobs:
+  news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          PICK: ${{ inputs.symbols }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python3 news.py ${{ github.event_name == 'workflow_dispatch' && !inputs.auto && '--test' || '' }}
+      - name: Remember what was sent
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add seen.json symbols.txt || exit 0
+          git diff --cached --quiet || (git commit -qm "news seen" && git push -q)

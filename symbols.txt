@@ -1,0 +1,6 @@
+# अपने symbols यहाँ लिखिए, हर line में एक, जैसे TradingView पर लिखा होता है:
+# RELIANCE
+# HDFCBANK
+# COPPER1!
+# Nifty, Bank Nifty, Sensex, crude, gold, silver, natural gas, rupee और America हमेशा चालू हैं।
+BTCUSD
