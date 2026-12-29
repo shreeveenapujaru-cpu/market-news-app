@@ -28,7 +28,22 @@ FEEDS = [
     google("Federal Reserve OR \"Wall Street\" OR tariff"),
     "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",
     "https://www.livemint.com/rss/markets",
+    # read directly, so that news still comes when Google asks to slow down
+    "https://economictimes.indiatimes.com/markets/commodities/rssfeeds/1808152121.cms",
+    "https://economictimes.indiatimes.com/industry/banking/finance/rssfeeds/13358259.cms",
+    "https://www.business-standard.com/rss/markets-106.rss",
+    "https://www.business-standard.com/rss/finance-103.rss",
+    "https://www.thehindubusinessline.com/markets/feeder/default.rss",
+    "https://oilprice.com/rss/main",
+    "https://www.cnbc.com/id/10000664/device/rss/rss.html",
+    "https://www.cnbc.com/id/20910258/device/rss/rss.html",
+    "https://www.cnbc.com/id/19836768/device/rss/rss.html",
+    "https://feeds.content.dowjones.io/public/rss/mw_topstories",
+    "https://www.coindesk.com/arc/outboundfeeds/rss/",
+    "https://investinglive.com/feed",
 ]
+NAMES = {"economictimes.indiatimes.com": "The Economic Times", "livemint.com": "Mint", "business-standard.com": "Business Standard", "thehindubusinessline.com": "BusinessLine", "oilprice.com": "OilPrice", "cnbc.com": "CNBC", "feeds.content.dowjones.io": "MarketWatch", "coindesk.com": "CoinDesk", "investinglive.com": "investingLive"}
+BUSY = set()              # sites that asked to slow down: not asked again in this run
 if os.environ.get("FEEDS"):
     FEEDS = os.environ["FEEDS"].split()
 
@@ -59,6 +74,9 @@ def same(a, b):
 
 def read(url):
     """One feed -> list of (title, link, time, source); None when the site can't be read."""
+    site = urllib.parse.urlsplit(url).netloc
+    if site in BUSY:
+        return None
     try:
         rq = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; news-reader)"})
         try:
@@ -67,13 +85,17 @@ def read(url):
             if e.code not in (429, 503):
                 raise
             time.sleep(8)                       # the site asks to slow down: one more try
-            data = urllib.request.urlopen(rq, timeout=20).read(3_000_000)
+            try:
+                data = urllib.request.urlopen(rq, timeout=20).read(3_000_000)
+            except urllib.error.HTTPError:
+                BUSY.add(site)
+                raise
         if b"<!ENTITY" in data:
             return None
         out = []
         for it in ET.fromstring(data).iter("item"):
             t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", html.unescape(it.findtext("title") or ""))).strip()
-            src = (it.findtext("source") or "").strip() or urllib.parse.urlsplit(url).netloc.replace("www.", "")
+            src = (it.findtext("source") or "").strip() or NAMES.get(site.replace("www.", ""), site.replace("www.", ""))
             if src and t.endswith(" - " + src):
                 t = t[:-len(src) - 3]
             try:
@@ -83,9 +105,10 @@ def read(url):
             link = (it.findtext("link") or "").strip()
             if t and link.startswith("http"):
                 out.append((t, link, when, src))
+        print("read", site, len(out), "headlines,", sum(1 for x in out if NOW - x[2] < MAX_AGE), "fresh")
         return out
     except Exception as e:
-        print("can't read", urllib.parse.urlsplit(url).netloc, type(e).__name__, e)
+        print("can't read", site, type(e).__name__, e)
         return None
 
 OWN = []                  # her own symbols from symbols.txt: (name on the phone, words, Yahoo symbol, digits)
@@ -381,7 +404,9 @@ def main():
     with ThreadPoolExecutor(3) as ex:
         OWN.extend(o for o in ex.map(own, names) if o)
         feeds = FEEDS + ([] if os.environ.get("FEEDS") else [google(" OR ".join('"' + o[0][2:] + '"' for o in OWN[i:i + 5])) for i in range(0, len(OWN), 5)])
-        got = list(ex.map(read, feeds))
+        slow = [f for f in feeds if "news.google.com" in f]          # one after the other, not all at once
+        fast = ex.map(read, [f for f in feeds if f not in slow])
+        got = [read(f) for f in slow] + list(fast)
     ok = sum(1 for g in got if g is not None)
     items = [i for g in got if g for i in g if -600 < NOW - i[2] < MAX_AGE]
     print(ok, "of", len(feeds), "sites read,", len(items), "fresh headlines")
