@@ -1,8 +1,11 @@
 name: Market News for Trading
+# GitHub's own timer (schedule) never started here, so a run can also keep itself going: it waits in the environment "timer"
+# (Settings, Environments, timer, Wait timer = 15 minutes; waiting uses no machine), looks for news, and starts the next run.
+# Start it once: Actions, Market News for Trading, Run workflow, tick "keep going". Stop it: Disable workflow, and cancel the waiting run.
 on:
   schedule:            # UTC; India = UTC + 5:30
-    - cron: "11,26,41,56 2-18 * * 1-5"   # Monday to Friday, about 7:41 to 00:26 India time, every 15 minutes
-    - cron: "11 3-17/2 * * 0,6"          # weekend, every 2 hours
+    - cron: "11,26,41,56 2-18 * * 1-5"
+    - cron: "11 3-17/2 * * 0,6"
   workflow_dispatch:   # the "Run workflow" button: choose symbols and get a message at once
     inputs:
       symbols:
@@ -10,25 +13,66 @@ on:
         required: false
         default: ""
       auto:
-        description: "Started by the hourly timer: send only what is new"
+        description: "Send only what is new"
         type: boolean
         required: false
         default: false
+      chain:
+        description: "Keep going by itself every 15 minutes"
+        type: boolean
+        required: false
+        default: false
+      hops:
+        description: "Test only: start this many next runs without waiting"
+        type: number
+        required: false
+        default: 0
 permissions:
   contents: write
-concurrency:
-  group: news
+concurrency:           # only one run that keeps going; other runs are free
+  group: ${{ inputs.chain && 'chain' || github.run_id }}
   cancel-in-progress: false
 jobs:
-  news:
+  wait:
+    if: ${{ inputs.chain }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: timer
+    permissions:
+      actions: read
+    outputs:
+      waited: ${{ steps.age.outputs.waited }}
+      now: ${{ steps.age.outputs.now }}
+    steps:
+      - id: age        # without a real wait no next run is started, so it can never run in a fast circle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          made=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          age=$(( $(date +%s) - $(date -d "$made" +%s) ))
+          read -r d h m <<< "$(TZ=Asia/Kolkata date '+%u %-H %-M')"
+          now=false    # India time: Monday to Friday 8:00 to 23:59, weekend once in 2 hours from 9 to 23
+          if [ "$d" -le 5 ] && [ "$h" -ge 8 ]; then now=true; fi
+          if [ "$d" -ge 6 ] && [ "$h" -ge 9 ] && [ $((h % 2)) -eq 1 ] && [ "$m" -lt 16 ]; then now=true; fi
+          echo "age $age seconds, day $d, $h:$m, look for news: $now"
+          echo "waited=$([ "$age" -ge 600 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "now=$now" >> "$GITHUB_OUTPUT"
+  news:
+    needs: wait
+    if: ${{ !cancelled() && (needs.wait.result == 'skipped' || needs.wait.outputs.now == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: news
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - env:
           PICK: ${{ inputs.symbols }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-        run: python3 news.py ${{ github.event_name == 'workflow_dispatch' && !inputs.auto && '--test' || '' }}
+        run: python3 news.py ${{ github.event_name == 'workflow_dispatch' && !inputs.auto && !inputs.chain && '--test' || '' }}
       - name: Remember what was sent
         if: always()
         run: |
@@ -36,3 +80,20 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add seen.json symbols.txt || exit 0
           git diff --cached --quiet || (git commit -qm "news seen" && git push -q)
+  next:                # also after a failed look for news, so that one bad run does not stop everything
+    needs: [wait, news]
+    if: ${{ !cancelled() && inputs.chain && (needs.wait.outputs.waited == 'true' || inputs.hops > 0) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          HOPS: ${{ inputs.hops }}
+        run: |
+          for i in 1 2 3 4 5; do
+            gh workflow run market_news.yml -R "$GITHUB_REPOSITORY" --ref main -f chain=true -f hops="$((HOPS > 0 ? HOPS - 1 : 0))" && exit 0
+            sleep 30
+          done
+          exit 1
